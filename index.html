@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>NEON CORE // METAMORPH OVERDRIVE XL</title>
+<style>
+    html, body {
+        margin: 0;
+        overflow: hidden;
+        background: #040509;
+        font-family: 'Courier New', monospace;
+    }
+    canvas {
+        display: block;
+    }
+    #ui {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        color: #0ff;
+        font-weight: bold;
+        text-shadow: 0 0 10px #0ff;
+        font-size: 14px;
+        line-height: 1.6;
+        pointer-events: none;
+        user-select: none;
+    }
+    #msg {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #fff;
+        font-size: 24px;
+        flex-direction: column;
+        background: rgba(4, 5, 9, 0.95);
+        z-index: 10;
+        user-select: none;
+    }
+    #deck {
+        display: flex;
+        gap: 15px;
+        margin: 20px 0;
+        flex-wrap: wrap;
+        justify-content: center;
+        max-width: 95vw;
+    }
+    .card {
+        background: #0c0f17;
+        border: 1px solid #0ff;
+        padding: 12px;
+        width: 190px;
+        text-align: center;
+        cursor: pointer;
+        font-size: 11px;
+        border-radius: 4px;
+        transition: all 0.2s ease;
+    }
+    .card:hover {
+        background: #0ff;
+        color: #000;
+        box-shadow: 0 0 15px #0ff;
+        transform: translateY(-5px);
+    }
+    .card h3 {
+        margin: 0 0 6px 0;
+        color: #f0f;
+        font-size: 13px;
+    }
+    .card:hover h3 {
+        color: #000;
+    }
+    button {
+        padding: 10px 20px;
+        background: transparent;
+        color: #0ff;
+        border: 1px solid #0ff;
+        cursor: pointer;
+        font-family: inherit;
+        font-weight: bold;
+    }
+    button:hover {
+        background: #0ff;
+        color: #000;
+    }
+</style>
+</head>
+<body>
+
+<canvas id="c"></canvas>
+<div id="ui">
+    SCORE: <span id="s">0</span><br>
+    INTEGRITY: <span id="hp">100</span>% <span id="shTxt" style="color:#d4af37"></span><br>
+    LEVEL: <span id="l">1</span> (XP: <span id="x">0</span> / <span id="nx">100</span>)<br>
+    DASH COOLDOWN: <span id="dsh">READY</span><br>
+    AUTO-AIM SUBROUTINE: <span id="aimbot" style="color:#ff0">OFFLINE</span><br>
+    WEAPON: <span id="w">Gatling Blaster</span>
+</div>
+
+<div id="msg">
+    <h1 id="title">NEON CORE</h1>
+    <div id="deck"></div>
+    <div id="action"><button onclick="start()">START RUNTIME</button></div>
+</div>
+
+<script>
+const c = document.getElementById("c");
+const x = c.getContext("2d");
+
+function resize() {
+    c.width = innerWidth;
+    c.height = innerHeight;
+}
+resize();
+addEventListener("resize", resize);
+
+let keys = {}, mouse = { x: 0, y: 0, down: false };
+
+addEventListener("keydown", e => {
+    keys[e.key.toLowerCase()] = true;
+    if (e.key === " " || e.key === "Spacebar") triggerDash();
+});
+addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+addEventListener("mousedown", () => mouse.down = true);
+addEventListener("mouseup", () => mouse.down = false);
+
+let p, bullets, enemies, particles, drops, score, lvl, xp, nextXp, alive, paused, bossActive, wave;
+
+// MASTER UPGRADES MATRIX POOL (60 UPGRADES)
+const Upgrades = [
+    { n: "Split Stream", d: "Transforms weapon fire into wide triple-arc vectors.", run: () => { p.type = "SPLIT"; } },
+    { n: "Overclock Core", d: "Cuts weapon cycling fire latency in half.", run: () => { p.fr = Math.max(2, p.fr / 2); } },
+    { n: "Plasma Piercer", d: "Projectiles pass completely through targets.", run: () => { p.pierce = true; } },
+    { n: "Nova Payload", d: "Expands bullet sizes and raw kinetic damage.", run: () => { p.dmg += 20; p.br += 4; } },
+    { n: "Aegis Shield", d: "Deploys a kinetic shield orbiter that intercepts hits.", run: () => { p.shieldMax += 1; p.shield = p.shieldMax; } },
+    { n: "Thruster Surge", d: "Permanently boosts coordinate movement speed by 40%.", run: () => { p.speed *= 1.4; p.baseSpeed *= 1.4; } },
+    { n: "Bounce Module", d: "Projectiles deflect off screen edge boundaries exactly 2 times.", run: () => { p.bounce = true; } },
+    { n: "System Repair", d: "Restores core ship integrity systems to 100%.", run: () => { p.hp = 100; } },
+    { n: "Siphon Array", d: "Defeating enemies has a 10% chance to repair 5% integrity.", run: () => { p.vamp += 0.1; } },
+    { n: "Hyper-Drive Dash", d: "Reduces dash cooldown time by 50%.", run: () => { p.dashCdMax = 30; } },
+    { n: "Heavy Ordnance", d: "Massive damage increase, but slightly lowers fire rate.", run: () => { p.dmg += 40; p.fr += 3; } },
+    { n: "Quantum Crit", d: "Grants a 25% chance for bullets to deal triple damage.", run: () => { p.critChance += 0.25; } },
+    { n: "Singularity Shells", d: "Defeated enemies pull nearby hostiles toward them.", run: () => { p.vacuum = true; } },
+    { n: "EMP Burst", d: "Dashing emits an energy wave clearing nearby bullets.", run: () => { p.dashEmp = true; } },
+    { n: "Seeking Micro-Missile", d: "Periodically launches an automated tracking rocket.", run: () => { p.missiles = true; } },
+    { n: "Tesla Coil Orbit", d: "Zaps closest enemies automatically every second.", run: () => { p.tesla = true; } },
+    { n: "Toxic Resonance", d: "Projectiles leave behind damaging localized gas clouds.", run: () => { p.toxic = true; } },
+    { n: "Chronos Protocol", d: "Getting struck slows down all active enemy velocities.", run: () => { p.timeSlow = true; } },
+    { n: "Reactive Armor", d: "Creates a defensive shockwave when taking hull damage.", run: () => { p.retaliate = true; } },
+    { n: "Overdrive Protocol", d: "Dashing grants a temporary +50% rapid fire boost.", run: () => { p.dashBuff = true; } },
+    { n: "Cryo Bullets", d: "Projectiles slow down enemy movement speed by 40% on hit.", run: () => { p.cryo = true; } },
+    { n: "Radiant Burn", d: "Emits a localized solar ring that deals damage over time to nearby units.", run: () => { p.aura = true; } },
+    { n: "Chain Lightning", d: "Defeated enemies have a 20% chance to zap 3 nearby targets.", run: () => { p.chainLight = true; } },
+    { n: "Glass Cannon", d: "Increases baseline projectile damage by 150%, but lowers maximum integrity to 25%.", run: () => { p.dmg *= 2.5; p.hp = Math.min(25, p.hp); } },
+    { n: "Magnetar Pulse", d: "Massively increases the drop item collection pick-up radius.", run: () => { p.magRadius += 150; } },
+    { n: "Point Defense Drone", d: "Deploys a permanent mechanical buddy that fires at close threats.", run: () => { p.droneCount++; } },
+    { n: "Sonic Shockwave", d: "Firing triggers a microscopic kinetic knockback ring around the ship.", run: () => { p.sonic = true; } },
+    { n: "Warp Dash", d: "Dashing makes you completely invulnerable to all damage for double the duration.", run: () => { p.dashInvulnLong = true; } },
+    { n: "Lucky Break", d: "Increases your chance to find drop nodes by a flat 15%.", run: () => { p.dropBonus += 0.15; } },
+    { n: "Revenge Siphon", d: "Taking hull damage instantly cleanses the grid of minor enemy forces.", run: () => { p.retaliateNuke = true; } },
+    { n: "Cluster Munitions", d: "Bullets shatter into 3 microscopic shrapnel fragments upon impact.", run: () => { p.shatter = true; } },
+    { n: "Sub-Zero Shield", d: "Whenever your shield cracks, it freezes every unit on the screen.", run: () => { p.shieldFreeze = true; } },
+    { n: "Chronoshift Matrix", d: "Prevents death exactly once, resetting your core hull to 50%.", run: () => { p.hasRevive = true; } },
+    { n: "Lead Foot", d: "Doubles dash distance velocity vectors, but extends cooldown tracking.", run: () => { p.dashCdMax += 20; p.dashPower = 28; } },
+    { n: "Nano Regeneration", d: "Gradually heals 1% core integrity every 3 seconds.", run: () => { p.regen = true; } },
+    { n: "Giant Killer", d: "Deal double damage exclusively to high-health boss variants.", run: () => { p.bossSlayer = true; } },
+    { n: "Chaos Multi-Shot", d: "Every 5th weapon cycle unleashes 8 random structural fire arcs.", run: () => { p.chaosShot = true; } },
+    { n: "Gravity Anchor", d: "Enemies move 15% slower when tracking inside your screen region.", run: () => { p.passiveSlow = true; } },
+    { n: "Unstable Catalyst", d: "Shattered targets cause an immediate micro-combustion chain reaction.", run: () => { p.explodeOnDeath = true; } },
+    { n: "Ricochet Shells", d: "Projectiles bounce off enemies to strike another nearby target.", run: () => { p.chainBounce = true; } },
+    { n: "Static Overload", d: "Remaining completely stationary charges a massive energy blast.", run: () => { p.staticCharge = true; } },
+    { n: "Backfire Engine", d: "Periodically drops stationary landmines behind your coordinates.", run: () => { p.mines = true; } },
+    { n: "Barbed Trace", d: "Projectiles leave behind localized piercing plasma trails.", run: () => { p.pieceTrails = true; } },
+    { n: "Adrenaline Surge", d: "The lower your core integrity drops, the faster your fire rates loop.", run: () => { p.lowHpRof = true; } },
+    { n: "Heavy Plating", d: "Reduces all incoming damage instances by 50%, but cuts speed down by 20%.", run: () => { p.tankMode = true; p.speed *= 0.8; p.baseSpeed *= 0.8; } },
+    { n: "Pocket Singularity", d: "Spawns a black hole vortex every 10 seconds that catches bullets.", run: () => { p.blackHole = true; } },
+    { n: "Splitter Cells", d: "Splits all fired bullet sizes in half but doubles weapon cycle fire streams.", run: () => { p.fr = Math.max(1, p.fr / 2); p.dmg *= 0.6; } },
+    { n: "Vortex Blast", d: "Dashing aggressively drags all screen enemies directly along your trail.", run: () => { p.dashPull = true; } },
+    { n: "Flak Cannon", d: "Projectiles detonate automatically when reaching close enemy parameters.", run: () => { p.flak = true; } },
+    { n: "Gold Rush", d: "Defeating enemies while your speed boost is online gives double score telemetry.", run: () => { p.speedScoreBonus = true; } },
+    { n: "Overload Capacitor", d: "Your structural shields deal continuous energy shocks while online.", run: () => { p.shieldShock = true; } },
+    { n: "Ghost Protocol", d: "Standing perfectly still for 1.5 seconds grants full invulnerability.", run: () => { p.stillGhost = true; } },
+    { n: "Laser Sight", d: "Projects a clean aiming line revealing exact projectile paths.", run: () => { p.laserLine = true; } },
+    { n: "Bounty Routine", d: "Every 100th kill instantly triggers a random card evolution choice.", run: () => { p.bountySystem = true; } },
+    { n: "Heavy Scatter", d: "Fires in a wider spread array but scales bullet counts to 5 vectors.", run: () => { p.type = "PENTA"; } },
+    { n: "Energy Shells", d: "Converts 5% of your current score tracking into raw bullet damage stats.", run: () => { p.scoreDmg = true; } },
+    { n: "Nanite Swarm", d: "Damaged enemies release tracking micro-mites that damage other lines.", run: () => { p.nanites = true; } },
+    { n: "Hyper Drive Reload", d: "Picking up speed nodes instantly resets your active dash cooldown tracking.", run: () => { p.speedResetDash = true; } },
+    { n: "Fortified Core", d: "Instantly increases your maximum hull protection limits by +50%.", run: () => { p.hp = Math.min(100, p.hp + 50); } },
+    { n: "Overdrive Burn", d: "Your thrusters trail fire damage components across coordinate points.", run: () => { p.trailFire = true; } }
+];
+
+function start() {
+    p = { 
+        x: c.width / 2, y: c.height / 2, r: 10, cd: 0, fr: 9, 
+        type: "NORMAL", pierce: false, dmg: 15, br: 5, speed: 4.5, baseSpeed: 4.5,
+        shield: 0, shieldMax: 0, bounce: false, hp: 100, sAngle: 0,
+        vamp: 0, critChance: 0, vacuum: false, dashEmp: false, missiles: false,
+        tesla: false, toxic: false, timeSlow: false, retaliate: false, dashBuff: false,
+        dashCd: 0, dashCdMax: 60, dashTimer: 0, dashVx: 0, dashVy: 0, dashBuffTimer: 0,
+        mTimer: 0, tTimer: 0, speedBoostTimer: 0, aimbotActive: false,
+        cryo: false, aura: false, chainLight: false, magRadius: 40, droneCount: 0,
+        sonic: false, dashInvulnLong: false, dropBonus: 0, retaliateNuke: false,
+        shatter: false, shieldFreeze: false, hasRevive: false, dashPower: 16,
+        regen: false, regenTimer: 0, bossSlayer: false, chaosShot: false, shotCount: 0,
+        passiveSlow: false, explodeOnDeath: false, chainBounce: false,
+        staticCharge: false, staticTimer: 0, mines: false, mineTimer: 0,
+        pieceTrails: false, lowHpRof: false, tankMode: false, blackHole: false,
+        bhTimer: 0, activeBlackHoles: [], dashPull: false, flak: false,
+        speedScoreBonus: false, shieldShock: false, stillGhost: false, stillTimer: 0,
+        laserLine: false, bountySystem: false, killCount: 0, trailFire: false,
+        activeMines: [], activeTrails: [], activeFires: []
+    };
+    bullets = []; enemies = []; particles = []; drops = [];
+    score = 0; lvl = 1; xp = 0; nextXp = 100; wave = 1;
+    alive = true; paused = false; bossActive = false;
+    document.getElementById("msg").style.display = "none";
+    loop();
+}
+
+function triggerDash() {
+    if (p.dashCd > 0 || !alive || paused) return;
+    let dx = 0, dy = 0;
+    if (keys["w"] || keys["arrowup"]) dy = -1;
+    if (keys["s"] || keys["arrowdown"]) dy = 1;
+    if (keys["a"] || keys["arrowleft"]) dx = -1;
+    if (keys["d"] || keys["arrowright"]) dx = 1;
+    if (dx === 0 && dy === 0) dy = -1; 
+    
+    let len = Math.hypot(dx, dy);
+    p.dashVx = (dx / len) * p.dashPower;
+    p.dashVy = (dy / len) * p.dashPower;
+    p.dashTimer = p.dashInvulnLong ? 16 : 8; 
+    p.dashCd = p.dashCdMax;
+
+    if (p.dashBuff) p.dashBuffTimer = 90; 
+    if (p.dashEmp) {
+        boom(p.x, p.y, "#0ff");
+        bullets = bullets.filter(b => !b.hostile || Math.hypot(b.x - p.x, b.y - p.y) > 150);
+    }
+}
+
+function spawn(isBoss = false) {
+    if (isBoss) {
+        enemies.push({ x: c.width / 2, y: -50, r: 40, hp: 500 + wave * 100, mhp: 500 + wave * 100, boss: true, t: 0, phase: "SWEEP", frozen: 0 });
+        bossActive = true; 
+        return;
+    }
+    let edge = Math.random() * 4 | 0, ex, ey;
+    if (edge == 0) { ex = 0; ey = Math.random() * c.height; }
+    if (edge == 1) { ex = c.width; ey = Math.random() * c.height; }
+    if (edge == 2) { ex = Math.random() * c.width; ey = 0; }
+    if (edge == 3) { ex = Math.random() * c.width; ey = c.height; }
+    enemies.push({ x: ex, y: ey, r: 12, hp: 15 + wave * 6, boss: false, frozen: 0 });
+}
+
+function boom(bx, by, color = "#0ff", count = 10) {
+    for (let i = 0; i < count; i++) {
+        let a = Math.random() * 6.28, s = Math.random() * 4 + 1;
+        particles.push({ x: bx, y: by, vx: Math.cos(a) * s, vy: Math.sin(a) * s, t: 25, c: color, sz: 2 });
+    }
+}
+
+function checkEnemyDrop(ex, ey) {
+    if (Math.random() < (1 / 677777)) {
+        drops.push({ x: ex, y: ey, r: 8, type: "AIMBOT_CHANCE", c: "#ff0", pulse: 0 });
+        return;
+    }
+    let threshold = 0.30 + p.dropBonus;
+    if (Math.random() < threshold) {
+        let choice = Math.random() < 0.5 ? "SPEED" : "HEAL";
+        let col = choice === "HEAL" ? "#0f0" : "#0ff";
+        drops.push({ x: ex, y: ey, r: 8, type: choice, c: col, pulse: 0 });
+    }
+}
+
+function showEvolutionMenu() {
+    paused = true;
+    const msg = document.getElementById("msg");
+    const title = document.getElementById("title");
+    const deck = document.getElementById("deck");
+    const act = document.getElementById("action");
+    
+    title.innerText = "WEAPON MATRIX EVOLUTION";
+    act.innerHTML = ""; deck.innerHTML = "";
+    msg.style.display = "flex";
+
+    // Grab exactly 4 unique random cards to display
+    let picks = [...Upgrades].sort(() => 0.5 - Math.random()).slice(0, 4);
+    picks.forEach(up => {
+        let div = document.createElement("div");
+        div.className = "card";
+        div.innerHTML = `<h3>${up.n}</h3><p>${up.d}</p>`;
+        div.onclick = () => {
+            up.run(); 
+            paused = false; 
+            msg.style.display = "none"; 
+            requestAnimationFrame(loop);
+        };
+        deck.appendChild(div);
+    });
+}
+
+function takeDamage() {
+    if (p.dashTimer > 0 || p.stillGhostActive) return; 
+    if (p.shield > 0) {
+        p.shield--;
+        boom(p.x, p.y, "#d4af37", 15);
+        if (p.shield === 0 && p.shieldFreeze) {
+            enemies.forEach(e => e.frozen = 180);
+            boom(p.x, p.y, "#0ff", 30);
+        }
+        return;
+    }
+    p.hp -= p.tankMode ? 12.5 : 25;
+    boom(p.x, p.y, "#ff2d55", 20);
+
+    if (p.timeSlow) { enemies.forEach(e => { e.x -= (p.x - e.x) * 0.2; }); }
+    if (p.retaliate) {
+        for (let a = 0; a < 6.28; a += 0.4) {
+            bullets.push({ x: p.x, y: p.y, vx: Math.cos(a) * 6, vy: Math.sin(a) * 6, r: 6, dmg: 40, p: true, bnc: 0, hostile: false });
+        }
+    }
+    if (p.retaliateNuke) {
+        enemies.forEach(e => { if(!e.boss) e.hp = 0; });
+    }
+
+    if (p.hp <= 0) {
+        if (p.hasRevive) {
+            p.hasRevive = false;
+            p.hp = 50;
+            boom(p.x, p.y, "#ffff00", 40);
+            return;
+        }
+        alive = false;
+        document.getElementById("title").innerText = "CONNECTION LOST";
+        document.getElementById("deck").innerHTML = "";
+        document.getElementById("action").innerHTML = `<button onclick="start()">REBOOT RUNTIME</button>`;
+        document.getElementById("msg").style.display = "flex";
+    }
+}
+
+function loop() {
+    if (!alive || paused) return;
+
+    x.fillStyle = "rgba(4, 5, 9, 0.3)";
+    x.fillRect(0, 0, c.width, c.height);
+
+    // Grid Mapping
+    x.strokeStyle = "#0d111a"; x.lineWidth = 1;
+    for (let i = 0; i < c.width; i += 60) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, c.height); x.stroke(); }
+    for (let i = 0; i < c.height; i += 60) { x.beginPath(); x.moveTo(0, i); x.lineTo(c.width, i); x.stroke(); }
+
+    if (p.dashCd > 0) p.dashCd--;
+    if (p.dashBuffTimer > 0) p.dashBuffTimer--;
+    if (p.speedBoostTimer > 0) {
+        p.speedBoostTimer--;
+        if (p.speedBoostTimer === 0) p.speed = p.baseSpeed;
+    }
+
+    if (p.regen) {
+        p.regenTimer++;
+        if (p.regenTimer % 180 === 0) p.hp = Math.min(100, p.hp + 1);
+    }
+
+    let moving = keys["w"] || keys["arrowup"] || keys["s"] || keys["arrowdown"] || keys["a"] || keys["arrowleft"] || keys["d"] || keys["arrowright"];
+    if (!moving && p.stillGhost) {
+        p.stillTimer++;
+        if (p.stillTimer > 90) p.stillGhostActive = true;
+    } else {
+        p.stillTimer = 0;
+        p.stillGhostActive = false;
+    }
+
+    if (p.dashTimer > 0) {
+        p.x += p.dashVx; p.y += p.dashVy; p.dashTimer--;
+        particles.push({ x: p.x, y: p.y, vx: 0, vy: 0, t: 15, c: "rgba(0, 255, 255, 0.4)", sz: 6 });
+        if (p.dashPull) {
+            enemies.forEach(e => { if(Math.hypot(e.x - p.x, e.y - p.y) < 200) { e.x += p.dashVx * 0.5; e.y += p.dashVy * 0.5; } });
+        }
+    } else {
+        if (keys["w"] || keys["arrowup"]) p.y -= p.speed;
+        if (keys["s"] || keys["arrowdown"]) p.y += p.speed;
+        if (keys["a"] || keys["arrowleft"]) p.x -= p.speed;
+        if (keys["d"] || keys["arrowright"]) p.x += p.speed;
+    }
+    p.x = Math.max(p.r, Math.min(c.width - p.r, p.x));
+    p.y = Math.max(p.r, Math.min(c.height - p.r, p.y));
+    p.sAngle += 0.04;
+
+    if (p.trailFire && moving && Math.random() < 0.2) { p.activeFires.push({ x: p.x, y: p.y, t: 60 }); }
+
+    if (p.aura) {
+        x.fillStyle = "rgba(255, 69, 0, 0.04)";
+        x.beginPath(); x.arc(p.x, p.y, 80, 0, 6.28); x.fill();
+        enemies.forEach(e => { if (Math.hypot(e.x - p.x, e.y - p.y) < 80) e.hp -= 0.3; });
+    }
+
+    if (p.blackHole) {
+        p.bhTimer++;
+        if (p.bhTimer % 600 === 0) { p.activeBlackHoles.push({ x: Math.random() * c.width, y: Math.random() * c.height, r: 40, t: 240 }); }
+        for (let i = p.activeBlackHoles.length - 1; i >= 0; i--) {
+            let bh = p.activeBlackHoles[i]; bh.t--;
+            x.fillStyle = "rgba(75, 0, 130, 0.2)";
+            x.beginPath(); x.arc(bh.x, bh.y, bh.r, 0, 6.28); x.fill();
+            enemies.forEach(e => {
+                let d = Math.hypot(e.x - bh.x, e.y - bh.y);
+                if (d < 150) { e.x += (bh.x - e.x) * 0.02; e.y += (bh.y - e.y) * 0.02; }
+            });
+            if (bh.t <= 0) p.activeBlackHoles.splice(i, 1);
+        }
+    }
+
+    if (p.droneCount > 0 && enemies.length > 0) {
+        let nearest = enemies[0]; let dMin = Math.hypot(nearest.x - p.x, nearest.y - p.y);
+        enemies.forEach(e => { let d = Math.hypot(e.x - p.x, e.y - p.y); if(d < dMin) { dMin = d; nearest = e; } });
+        for(let i=0; i<p.droneCount; i++) {
+            let da = p.sAngle + (i * (6.28 / p.droneCount));
+            let dx = p.x + Math.cos(da) * 30; let dy = p.y + Math.sin(da) * 30;
+            x.fillStyle = "#0ff"; x.beginPath(); x.arc(dx, dy, 3, 0, 6.28); x.fill();
+            if (Math.random() < 0.05) {
+                let ang = Math.atan2(nearest.y - dy, nearest.x - dx);
+                bullets.push({ x: dx, y: dy, vx: Math.cos(ang)*8, vy: Math.sin(ang)*8, r: 3, dmg: 5, p: false, bnc: 0, hostile: false });
+            }
+        }
+    }
+
+    if (p.staticCharge) {
+        if (!moving) { p.staticTimer = Math.min(100, p.staticTimer + 1); } else { p.staticTimer = 0; }
+        if (p.staticTimer > 0) {
+            x.strokeStyle = `rgba(0, 255, 255, ${p.staticTimer / 100})`;
+            x.lineWidth = 2; x.beginPath(); x.arc(p.x, p.y, p.r + (p.staticTimer * 0.4), 0, 6.28); x.stroke();
+        }
+    }
+
+    if (p.mines) {
+        p.mineTimer++;
+        if (p.mineTimer % 120 === 0) { p.activeMines.push({ x: p.x, y: p.y, r: 6 }); }
+        for (let i = p.activeMines.length - 1; i >= 0; i--) {
+            let m = p.activeMines[i];
+            x.fillStyle = "#ff4500"; x.beginPath(); x.arc(m.x, m.y, m.r, 0, 6.28); x.fill();
+            enemies.forEach(e => {
+                if (Math.hypot(e.x - m.x, e.y - m.y) < e.r + m.r) {
+                    boom(m.x, m.y, "#ff4500", 15);
+                    enemies.forEach(o => { if(Math.hypot(o.x - m.x, o.y - m.y) < 80) o.hp -= 40; });
+                    p.activeMines.splice(i, 1);
+                }
+            });
+        }
+    }
+
+    let effectiveFr = (p.dashBuffTimer > 0) ? p.fr / 2 : p.fr;
+    if (p.lowHpRof) { effectiveFr *= (p.hp / 100); effectiveFr = Math.max(1, effectiveFr); }
+    
+    let wantsToFire = mouse.down; let targetAngle = 0;
+    if (p.aimbotActive && enemies.length > 0) {
+        wantsToFire = true; let nearest = enemies[0]; let minDist = Math.hypot(nearest.x - p.x, nearest.y - p.y);
+        enemies.forEach(e => { let dist = Math.hypot(e.x - p.x, e.y - p.y); if (dist < minDist) { minDist = dist; nearest = e; } });
+        targetAngle = Math.atan2(nearest.y - p.y, nearest.x - p.x);
+    } else { targetAngle = Math.atan2(mouse.y - p.y, mouse.x - p.x); }
+
+    if (p.laserLine) {
+        x.strokeStyle = "rgba(0, 255, 255, 0.15)"; x.lineWidth = 1;
+        x.beginPath(); x.moveTo(p.x, p.y); x.lineTo(p.x + Math.cos(targetAngle)*1000, p.y + Math.sin(targetAngle)*1000); x.stroke();
+    }
+
+    if (wantsToFire && p.cd <= 0) {
+        p.shotCount++;
+        let finalDmg = p.scoreDmg ? p.dmg + (score * 0.005) : p.dmg;
+        if (p.staticTimer >= 100) { finalDmg *= 3; p.staticTimer = 0; }
+
+        let fire = (a) => { 
+            let isCrit = Math.random() < p.critChance;
+            bullets.push({ 
+                x: p.x, y: p.y, vx: Math.cos(a) * 9, vy: Math.sin(a) * 9, 
+                r: p.br, dmg: isCrit ? finalDmg * 3 : finalDmg, p: p.pierce, 
+                bnc: p.bounce ? 2 : 0, hostile: false, crit: isCrit, tracking: false
+            }); 
+        };
+
+        if (p.type === "SPLIT") { fire(targetAngle); fire(targetAngle - 0.22); fire(targetAngle + 0.22); } 
+        else if (p.type === "PENTA") { for(let i=-2; i<=2; i++) fire(targetAngle + (i*0.2)); }
+        else { fire(targetAngle); }
+
+        if (p.chaosShot && p.shotCount % 5 === 0) { for(let i=0; i<8; i++) fire(Math.random()*6.28); }
+        if (p.sonic) { boom(p.x, p.y, "rgba(255,255,255,0.2)", 3); enemies.forEach(e => { if(Math.hypot(e.x-p.x, e.y-p.y)<60) { e.x += Math.cos(targetAngle)*15; e.y += Math.sin(targetAngle)*15; } }); }
+        
+        p.cd = effectiveFr;
+    }
+    p.cd--;
+
+    if (p.missiles && p.mTimer++ % 45 === 0 && enemies.length > 0) {
+        bullets.push({ x: p.x, y: p.y, vx: 0, vy: -3, r: 6, dmg: p.dmg * 1.5, p: false, bnc: 0, hostile: false, tracking: true });
+    }
+
+    if (p.tesla && p.tTimer++ % 60 === 0 && enemies.length > 0) {
+        let target = enemies[Math.floor(Math.random() * enemies.length)];
+        if (Math.hypot(target.x - p.x, target.y - p.y) < 250) {
+            target.hp -= 30; x.strokeStyle = "#b0f"; x.lineWidth = 3;
+            x.beginPath(); x.moveTo(p.x, p.y); x.lineTo(target.x, target.y); x.stroke();
+            boom(target.x, target.y, "#b0f", 4);
+        }
+    }
+
+    if (p.shield > 0 && p.shieldShock && Math.random() < 0.1 && enemies.length > 0) {
+        let e = enemies[Math.floor(Math.random()*enemies.length)];
+        if (Math.hypot(e.x-p.x, e.y-p.y) < 120) { e.hp -= 5; x.strokeStyle="#d4af37"; x.beginPath(); x.moveTo(p.x, p.y); x.lineTo(e.x, e.y); x.stroke(); }
+    }
+
+    for (let i = drops.length - 1; i >= 0; i--) {
+        let d = drops[i]; d.pulse += 0.1;
+        let dist = Math.hypot(p.x - d.x, p.y - d.y);
+        if (dist < p.magRadius) { d.x += (p.x - d.x) * 0.08; d.y += (p.y - d.y) * 0.08; }
+
+        if (dist < p.r + d.r) {
+            if (d.type === "SPEED") {
+                p.speedBoostTimer = 300; p.speed = p.baseSpeed * 1.8; boom(p.x, p.y, "#0ff", 12);
+                if (p.speedResetDash) p.dashCd = 0;
+            } else if (d.type === "HEAL") {
+                p.hp = Math.min(100, p.hp + 20); boom(p.x, p.y, "#0f0", 12);
+            } else if (d.type === "AIMBOT_CHANCE") {
+                p.aimbotActive = true; boom(p.x, p.y, "#ff0", 50);
+            }
+            drops.splice(i, 1);
+        }
+    }
+
+    for (let i = bullets.length - 1; i >= 0; i--) {
+        let b = bullets[i]; 
+        if (b.tracking && enemies.length > 0) {
+            let target = enemies[0]; let targetDist = Math.hypot(target.x - b.x, target.y - b.y);
+            let tx = (target.x - b.x) / targetDist; let ty = (target.y - b.y) / targetDist;
+            b.vx = b.vx * 0.8 + tx * 2; b.vy = b.vy * 0.8 + ty * 2;
+        }
+
+        b.x += b.vx; b.y += b.vy;
+        if (p.pieceTrails && !b.hostile && Math.random() < 0.15) { p.activeTrails.push({ x: b.x, y: b.y, t: 30 }); }
+
+        if (b.bnc > 0) {
+            let hitEdge = false;
+            if (b.x < b.r || b.x > c.width - b.r) { b.vx *= -1; hitEdge = true; }
+            if (b.y < b.r || b.y > c.height - b.r) { b.vy *= -1; hitEdge = true; }
+            if (hitEdge) { b.bnc--; b.x = Math.max(b.r, Math.min(c.width - b.r, b.x)); b.y = Math.max(b.r, Math.min(c.height - b.r, b.y)); }
+        } else if (b.x < 0 || b.x > c.width || b.y < 0 || b.y > c.height) { bullets.splice(i, 1); continue; }
+
+        if (b.hostile && Math.hypot(p.x - b.x, p.y - b.y) < p.r + b.r) { bullets.splice(i, 1); takeDamage(); if (!alive) return; }
+    }
+
+    for(let i = p.activeTrails.length-1; i>=0; i--) {
+        let t = p.activeTrails[i]; t.t--; x.fillStyle="rgba(0, 255, 255, 0.3)"; x.fillRect(t.x, t.y, 4, 4);
+        enemies.forEach(e => { if(Math.hypot(e.x-t.x, e.y-t.y)<e.r+4) e.hp -= 0.5; });
+        if(t.t<=0) p.activeTrails.splice(i,1);
+    }
+    for(let i = p.activeFires.length-1; i>=0; i--) {
+        let f = p.activeFires[i]; f.t--; x.fillStyle="rgba(255, 69, 0, 0.4)"; x.beginPath(); x.arc(f.x, f.y, 8, 0, 6.28); x.fill();
+        enemies.forEach(e => { if(Math.hypot(e.x-f.x, e.y-f.y)<e.r+8) e.hp -= 0.8; });
+        if(f.t<=0) p.activeFires.splice(i,1);
+    }
+
+    for (let i = enemies.length - 1; i >= 0; i--) {
+        let e = enemies[i];
+        if (e.frozen > 0) { e.frozen--; x.strokeStyle = "#0ff"; x.strokeRect(e.x-e.r, e.y-e.r, e.r*2, e.r*2); }
+
+        let dx = p.x - e.x, dy = p.y - e.y, d = Math.hypot(dx, dy);
+        let speedMod = (e.frozen > 0) ? 0 : (p.passiveSlow ? 1.1 : 1.6);
+
+        if (!e.boss && e.frozen <= 0) {
+            e.x += dx / d * speedMod; e.y += dy / d * speedMod;
+        } else if (e.boss && e.frozen <= 0) {
+            e.t++; if (e.t % 150 === 0) e.phase = e.phase === "SWEEP" ? "BURST" : "SWEEP";
+            if (e.phase === "SWEEP") { e.x += dx / d * 2; e.y += (c.height * 0.2 - e.y) * 0.05; } 
+            else if (e.phase === "BURST" && e.t % 15 === 0) {
+                for (let a = 0; a < 6.28; a += 0.78) bullets.push({ x: e.x, y: e.y, vx: Math.cos(a) * 4, vy: Math.sin(a) * 4, r: 6, bnc: 0, hostile: true });
+            }
+        }
+
+        if (d < p.r + e.r) { enemies.splice(i, 1); takeDamage(); if (!alive) return; continue; }
+
+        for (let j = bullets.length - 1; j >= 0; j--) {
+            let b = bullets[j];
+            if (!b.hostile && Math.hypot(b.x - e.x, b.y - e.y) < e.r + b.r) {
+                let dealt = b.dmg; if(e.boss && p.bossSlayer) dealt *= 2;
+                e.hp -= dealt; 
+
+                if (p.cryo) e.frozen = 60;
+                if (p.flak) { boom(b.x, b.y, "#ff8c00", 6); enemies.forEach(o => { if(Math.hypot(o.x-b.x, o.y-b.y)<50) o.hp -= b.dmg*0.5; }); }
+
+                if (p.chainBounce) {
+                    let other = enemies.find(o => o !== e && Math.hypot(o.x - e.x, o.y - e.y) < 150);
+                    if (other) { let ang = Math.atan2(other.y - b.y, other.x - b.x); b.vx = Math.cos(ang)*9; b.vy = Math.sin(ang)*9; b.bnc = 0; }
+                    else if (!b.p) { bullets.splice(j, 1); }
+                } else { if (!b.p) bullets.splice(j, 1); }
+
+                boom(b.x, b.y, b.crit ? "#f0f" : "#0ff", 4);
+
+                if (e.hp <= 0) {
+                    p.killCount++;
+                    if (e.boss) { bossActive = false; wave++; if(p.shieldMax > 0) p.shield = p.shieldMax; } 
+                    else { checkEnemyDrop(e.x, e.y); } 
+                    
+                    if (p.vamp > 0 && Math.random() < p.vamp) p.hp = Math.min(100, p.hp + 5);
+                    if (p.vacuum) { enemies.forEach(other => { if(other !== e) { other.x += (e.x - other.x) * 0.3; other.y += (e.y - other.y) * 0.3; } }); }
+                    if (p.toxic) { particles.push({ x: e.x, y: e.y, vx: 0, vy: 0, t: 60, c: "rgba(0, 255, 100, 0.2)", sz: 35, toxicGas: true }); }
+                    if (p.chainLight && Math.random() < 0.2) {
+                        let count = 0; enemies.forEach(o => { if(o !== e && Math.hypot(o.x-e.x, o.y-e.y)<150 && count<3) { o.hp -= 20; count++; x.strokeStyle="#b0f"; x.beginPath(); x.moveTo(e.x, e.y); x.lineTo(o.x, o.y); x.stroke(); } });
+                    }
+                    if (p.explodeOnDeath) { boom(e.x, e.y, "#ff4500", 12); enemies.forEach(o => { if(o !== e && Math.hypot(o.x-e.x, o.y-e.y)<60) o.hp -= 15; }); }
+                    if (p.shatter) { for(let a=0; a<6.28; a+=2.1) bullets.push({ x: e.x, y: e.y, vx: Math.cos(a)*5, vy: Math.sin(a)*5, r: 3, dmg: b.dmg*0.3, p: false, bnc: 0, hostile: false }); }
+                    if (p.nanites) { particles.push({ x: e.x, y: e.y, vx: (Math.random()-0.5)*4, vy: (Math.random()-0.5)*4, t: 40, c: "#0f0", sz: 2, isNanite: true }); }
+
+                    enemies.splice(i, 1);
+                    let scoreGain = e.boss ? 200 : 10;
+                    if (p.speedBoostTimer > 0 && p.speedScoreBonus) scoreGain *= 2;
+                    score += scoreGain; xp += e.boss ? 100 : 20;
+
+                    if (p.bountySystem && p.killCount % 100 === 0) { xp += nextXp; }
+
+                    if (xp >= nextXp) { lvl++; xp -= nextXp; nextXp *= 1.4; showEvolutionMenu(); }
+                    break;
+                }
+            }
+        }
+    }
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+        let p2 = particles[i]; p2.x += p2.vx; p2.y += p2.vy; p2.t--;
+        if (p2.toxicGas && p2.t % 5 === 0) { enemies.forEach(e => { if (Math.hypot(e.x - p2.x, e.y - p2.y) < p2.sz) e.hp -= 2; }); }
+        if (p2.isNanite && enemies.length > 0) {
+            let targeted = enemies[0]; let dist = Math.hypot(targeted.x - p2.x, targeted.y - p2.y);
+            p2.vx += (targeted.x - p2.x)/dist * 0.2; p2.vy += (targeted.y - p2.y)/dist * 0.2;
+            if (dist < targeted.r) { targeted.hp -= 1; p2.t = 0; }
+        }
+        if (p2.t <= 0) particles.splice(i, 1);
+    }
+
+    // --- RENDERING ---
+    drops.forEach(d => {
+        x.fillStyle = d.c; x.shadowColor = d.c; x.shadowBlur = 10 + Math.sin(d.pulse) * 4;
+        x.beginPath(); x.moveTo(d.x, d.y - d.r); x.lineTo(d.x + d.r, d.y + d.r); x.lineTo(d.x - d.r, d.y + d.r); x.closePath(); x.fill();
+    });
+
+    x.fillStyle = p.stillGhostActive ? "rgba(255,255,255,0.4)" : ((p.dashTimer > 0) ? "#fff" : ((p.speedBoostTimer > 0) ? "#0ff" : "#00ffff"));
+    x.shadowColor = "#00ffff"; x.shadowBlur = (p.speedBoostTimer > 0) ? 20 : 10;
+    x.beginPath(); x.arc(p.x, p.y, p.r, 0, 6.28); x.fill();
+
+    if (p.shield > 0) {
+        x.strokeStyle = "#d4af37"; x.shadowColor = "#d4af37"; x.lineWidth = 2;
+        x.beginPath(); let sx = p.x + Math.cos(p.sAngle) * 20; let sy = p.y + Math.sin(p.sAngle) * 20;
+        x.arc(sx, sy, 4, 0, 6.28); x.stroke();
+    }
+
+    bullets.forEach(b => {
+        x.fillStyle = b.hostile ? "#ff007f" : (b.crit ? "#f0f" : "#ffffff");
+        x.shadowColor = b.hostile ? "#ff007f" : "#00ffff"; x.shadowBlur = b.crit ? 15 : 8;
+        x.beginPath(); x.arc(b.x, b.y, b.r, 0, 6.28); x.fill();
+    });
+
+    x.shadowBlur = 0; 
+    enemies.forEach(e => {
+        x.fillStyle = e.boss ? "#f0f" : "#ff2d55";
+        x.beginPath(); x.arc(e.x, e.y, e.r, 0, 6.28); x.fill();
+        if (e.boss) {
+            x.fillStyle = "rgba(255,255,255,0.1)"; x.fillRect(e.x - 40, e.y - 55, 80, 6);
+            x.fillStyle = "#f0f"; x.fillRect(e.x - 40, e.y - 55, 80 * (e.hp / e.mhp), 6);
+        }
+    });
+
+    particles.forEach(p2 => {
+        x.fillStyle = p2.c;
+        if (p2.toxicGas) { x.beginPath(); x.arc(p2.x, p2.y, p2.sz, 0, 6.28); x.fill(); } 
+        else { x.fillRect(p2.x, p2.y, p2.sz, p2.sz); }
+    });
+
+    document.getElementById("s").innerText = score;
+    document.getElementById("hp").innerText = Math.max(0, Math.ceil(p.hp));
+    document.getElementById("shTxt").innerText = p.shield > 0 ? `[SHIELD: ${p.shield}]` : "";
+    document.getElementById("l").innerText = lvl;
+    document.getElementById("x").innerText = Math.floor(xp);
+    document.getElementById("nx").innerText = Math.floor(nextXp);
+    document.getElementById("dsh").innerText = p.dashCd === 0 ? "READY" : Math.ceil(p.dashCd / 60) + "s";
+    
+    const aimbotEl = document.getElementById("aimbot");
+    if (p.aimbotActive) { aimbotEl.innerText = "ONLINE"; aimbotEl.style.color = "#0f0"; } 
+    else { aimbotEl.innerText = "OFFLINE"; aimbotEl.style.color = "#ff0"; }
+    
+    let currentWeaponName = (p.speedBoostTimer > 0) ? "Hyper Blaster" : "Gatling Blaster";
+    if (p.type === "SPLIT") currentWeaponName = "Split Blaster";
+    if (p.type === "PENTA") currentWeaponName = "Penta Spreader";
+    if (p.bounce) currentWeaponName += " + Bounce Module";
+    document.getElementById("w").innerText = currentWeaponName;
+
+    if (!bossActive && score > 0 && score % 800 === 0) { spawn(true); } 
+    else if (!bossActive && Math.random() < 0.025) { spawn(false); }
+
+    requestAnimationFrame(loop);
+}
+
+start();
+</script>
+</body>
+</html>
